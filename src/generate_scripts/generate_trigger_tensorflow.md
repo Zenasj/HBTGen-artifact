@@ -1,5 +1,7 @@
 Prompt: Given a previously generated Keras model file, inject a test-style function named `trigger_known_bugs(model=None)` to validate the model’s runtime stability and detect potential backend inconsistencies.
 
+Each `This is block xxx` section may be an abstract invocation pattern or legacy issue-code snippets. Instantiate abstract alternatives with compatible concrete parameters; do not treat prose or placeholders as executable Python.
+
 [Context]
 - You will receive:
   - A complete Keras model file, containing:
@@ -103,3 +105,4 @@ Prompt: Given a previously generated Keras model file, inject a test-style funct
 
 Let’s take a deep breath and think step by step.
 >>> Now that the model file and bug blocks are provided, please generate the updated code by appending `trigger_known_bugs(model=None)` as specified, using standalone `keras` (not `tensorflow.keras`).
+

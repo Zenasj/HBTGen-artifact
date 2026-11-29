@@ -37,14 +37,32 @@ os.environ["TOKENIZERS_PARALLELISM"] = "false"
 # Configuration
 # -----------------------------
 
+CODELLAMA_SIZES = ("7b", "13b", "34b", "70b")
+CODELLAMA_FLAVORS = ("", "-Python", "-Instruct")
+
+CODELLAMA_MODELS = {
+    f"codellama/CodeLlama-{size}{flavor}-hf"
+    for size in CODELLAMA_SIZES
+    for flavor in CODELLAMA_FLAVORS
+}
+
+LARGE_CODELLAMA_MODELS = {
+    name for name in CODELLAMA_MODELS
+    if any(f"-{size}" in name for size in ("13b", "34b", "70b"))
+}
+
+CAUSAL_DECODER_MODELS = {
+    "facebook/incoder-1B",
+    "Qwen/Qwen2.5-7B-Instruct",
+} | CODELLAMA_MODELS
+
 SUPPORTED_MODELS = {
     "microsoft/codebert-base",
     "Salesforce/codet5-base",
     "facebook/incoder-1B",
     "microsoft/graphcodebert-base",
-    "codellama/CodeLlama-7b-hf",
     "Qwen/Qwen2.5-7B-Instruct",
-}
+} | CODELLAMA_MODELS
 
 
 @dataclass(frozen=True)
@@ -246,36 +264,144 @@ def _infer_device(device: Optional[str] = None) -> torch.device:
         return torch.device(device)
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+def _resolve_torch_dtype(dtype: Optional[str] = None) -> torch.dtype:
+    """
+    Resolve dtype for model loading.
+
+    CUDA:
+        Prefer bfloat16 when supported, otherwise float16.
+    CPU:
+        Use float32.
+    """
+    if dtype is not None:
+        mapping = {
+            "float32": torch.float32,
+            "fp32": torch.float32,
+            "float16": torch.float16,
+            "fp16": torch.float16,
+            "bfloat16": torch.bfloat16,
+            "bf16": torch.bfloat16,
+        }
+        if dtype not in mapping:
+            raise ValueError(f"Unsupported dtype: {dtype}. Supported: {sorted(mapping)}")
+        return mapping[dtype]
+
+    if torch.cuda.is_available():
+        if torch.cuda.is_bf16_supported():
+            return torch.bfloat16
+        return torch.float16
+
+    return torch.float32
+
+
+def _should_use_device_map_auto(model_name: str, device: Optional[str]) -> bool:
+    """
+    Decide whether to use device_map='auto'.
+
+    Larger decoder-only models are expensive to move with model.to(device).
+    device_map='auto' lets Transformers/Accelerate shard the model across
+    available GPU/CPU memory.
+    """
+    if device is not None:
+        return False
+    if not torch.cuda.is_available():
+        return False
+    return model_name in LARGE_CODELLAMA_MODELS
+
+
+def _get_model_input_device(model: torch.nn.Module, fallback: torch.device) -> torch.device:
+    """
+    Infer the best device for input tensors.
+
+    For models loaded with device_map='auto', inputs should usually be placed
+    on the first non-CPU/non-disk device used by the model.
+    """
+    hf_device_map = getattr(model, "hf_device_map", None)
+    if isinstance(hf_device_map, dict):
+        for dev in hf_device_map.values():
+            if isinstance(dev, int):
+                return torch.device(f"cuda:{dev}")
+            if isinstance(dev, str) and dev not in {"cpu", "disk"}:
+                return torch.device(dev)
+
+    try:
+        return next(model.parameters()).device
+    except StopIteration:
+        return fallback
 
 def load_model_and_tokenizer(
     model_name: str,
     device: Optional[str] = None,
+    torch_dtype: Optional[str] = None,
+    device_map: Optional[str] = None,
 ) -> Tuple[AutoTokenizer, torch.nn.Module, torch.device]:
     """
     Load tokenizer and model for supported HuggingFace checkpoints.
 
-    No DataParallel wrapping is used here by default; caller can wrap if needed.
+    For large CodeLlama models, this function uses device_map='auto' by default
+    when no explicit device is provided. This avoids moving the full model to a
+    single device with model.to(device).
+
+    Args:
+        model_name: HuggingFace checkpoint name.
+        device: Optional explicit device, e.g. "cuda", "cuda:0", or "cpu".
+        torch_dtype: Optional dtype string, e.g. "bf16", "fp16", or "fp32".
+        device_map: Optional Transformers device_map, e.g. "auto".
+
+    Returns:
+        tokenizer, model, input_device
     """
     if model_name not in SUPPORTED_MODELS:
         raise ValueError(f"Unsupported model_name: {model_name}. Supported: {sorted(SUPPORTED_MODELS)}")
 
     trust = ("Qwen/" in model_name)
+    dev = _infer_device(device)
 
     if model_name == "Salesforce/codet5-base":
         tok = AutoTokenizer.from_pretrained(model_name, use_fast=False)
         mdl = AutoModelForSeq2SeqLM.from_pretrained(model_name)
+        mdl = mdl.to(dev).eval()
+        return tok, mdl, dev
 
-    elif model_name in {"microsoft/codebert-base", "microsoft/graphcodebert-base"}:
+    if model_name in {"microsoft/codebert-base", "microsoft/graphcodebert-base"}:
         tok = AutoTokenizer.from_pretrained(model_name, use_fast=True)
         mdl = AutoModel.from_pretrained(model_name)
+        mdl = mdl.to(dev).eval()
+        return tok, mdl, dev
 
-    else:
-        tok = AutoTokenizer.from_pretrained(model_name, use_fast=True, trust_remote_code=trust)
-        mdl = AutoModelForCausalLM.from_pretrained(model_name, trust_remote_code=trust)
+    tok = AutoTokenizer.from_pretrained(
+        model_name,
+        use_fast=True,
+        trust_remote_code=trust,
+    )
 
-    dev = _infer_device(device)
-    mdl = mdl.to(dev).eval()
-    return tok, mdl, dev
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+
+    resolved_dtype = _resolve_torch_dtype(torch_dtype)
+
+    if device_map is None and _should_use_device_map_auto(model_name, device):
+        device_map = "auto"
+
+    load_kwargs = {
+        "trust_remote_code": trust,
+        "torch_dtype": resolved_dtype,
+        "low_cpu_mem_usage": True,
+    }
+
+    if device_map is not None:
+        load_kwargs["device_map"] = device_map
+
+    # Use AutoModel instead of AutoModelForCausalLM because embeddings only need hidden states.
+    mdl = AutoModel.from_pretrained(model_name, **load_kwargs)
+    mdl.eval()
+
+    if device_map is None:
+        mdl = mdl.to(dev)
+
+    input_dev = _get_model_input_device(mdl, dev)
+    return tok, mdl, input_dev
+
 
 @torch.no_grad()
 def encode_code_snippet(
@@ -311,20 +437,34 @@ def encode_code_snippet(
         emb = out.last_hidden_state.mean(dim=1).squeeze(0)
         return emb
 
-    # Causal LM branch: request hidden states
+    # Decoder-only model branch.
     inputs = tokenizer(
         code_snippet,
         return_tensors="pt",
         truncation=True,
         max_length=max_length,
+        padding=False,
         return_token_type_ids=False,
     ).to(device)
 
-    out = model(**inputs, output_hidden_states=True)
-    last = out.hidden_states[-1]
-    emb = last.mean(dim=1).squeeze(0)
-    return emb
+    out = model(**inputs, output_hidden_states=False)
 
+    if hasattr(out, "last_hidden_state") and out.last_hidden_state is not None:
+        last = out.last_hidden_state
+    elif hasattr(out, "hidden_states") and out.hidden_states is not None:
+        last = out.hidden_states[-1]
+    else:
+        raise RuntimeError("Model output does not contain usable hidden states.")
+
+    attention_mask = inputs.get("attention_mask", None)
+    if attention_mask is not None:
+        mask = attention_mask.unsqueeze(-1).to(last.dtype)
+        emb = (last * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1.0)
+        emb = emb.squeeze(0)
+    else:
+        emb = last.mean(dim=1).squeeze(0)
+
+    return emb
 
 def encode_code_files_to_vectors(
     directory: str,

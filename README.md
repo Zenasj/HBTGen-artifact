@@ -1,4 +1,6 @@
-# HBTGen
+# DL Compiler Pipeline CLI
+
+Public artifact materials: [artifact index](artifact/README.md).
 
 A command-line pipeline for:
 
@@ -32,7 +34,7 @@ venv\Scripts\activate     # Windows
 ### 3. Install dependencies
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirement.txt
 ```
 
 ---
@@ -50,7 +52,7 @@ pip install -r requirements.txt
 │   ├── cluster_and_feature_generate/
 │   └── generate_scripts/
 ├── llm_config.json
-└── hbtgen_main.py
+└── hapfu_main.py
 ```
 
 ---
@@ -77,7 +79,7 @@ Create `llm_config.json` in the working directory:
 All commands are run through:
 
 ```bash
-python hbtgen_main.py [OPTIONS]
+python hapfu_main.py [OPTIONS]
 ```
 
 ### Common Options
@@ -94,12 +96,6 @@ python hbtgen_main.py [OPTIONS]
 
 Encodes issue code into vectors and performs clustering.
 
-*Note:* The default encoding method is `umap`; you can modify it in the source code according to your needs.
-
-```python
-reduction="umap",
-```
-
 ### Required arguments
 
 * `--mode abstract`
@@ -109,10 +105,10 @@ reduction="umap",
 ### Example
 
 ```bash
-python hbtgen_main.py \
+python hapfu_main.py \
   --mode abstract \
   --compiler pytorch \
-  --encoder-id 6
+  --encoder-id 5
 ```
 
 Encoder IDs:
@@ -140,7 +136,7 @@ Generates feature markdowns from clustered CSV files using an LLM.
 ### Example
 
 ```bash
-python hbtgen_main.py \
+python hapfu_main.py \
   --mode feature \
   --compiler pytorch
 ```
@@ -163,7 +159,7 @@ Runs an evaluation loop driven by LLM prompts.
 ### Example
 
 ```bash
-python hbtgen_main.py \
+python hapfu_main.py \
   --mode script \
   --compiler pytorch \
   --time 4 \
@@ -171,6 +167,23 @@ python hbtgen_main.py \
 ```
 
 This runs 3 rounds, each capped at 4 hours.
+
+---
+
+## Extending the Tool
+
+### Add a new mode
+
+1. Add enum in `RunMode`
+2. Update argparse choices
+3. Add validation in `parse_args_to_config`
+4. Implement logic in `run_with_config`
+
+### Add a new compiler
+
+1. Add enum in `TargetCompiler`
+2. Update argparse choices
+3. Add handling logic
 
 ---
 

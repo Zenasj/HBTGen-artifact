@@ -439,8 +439,8 @@ def generate_trigger_markdown_for_label(
           {csv_stem}-{label_id}-trigger.md
 
     Notes:
-      - CSV 中的路径如果是绝对路径，直接使用；
-      - 如果是相对路径，则相对于 CSV 所在目录解析。
+      - Use absolute paths from the CSV directly.
+      - Resolve relative paths against the CSV directory.
     """
     trigger_md_path = build_trigger_markdown_path(output_dir, csv_file, label_id)
 
@@ -469,7 +469,7 @@ def generate_trigger_markdown_for_label(
 
                 p = Path(filepath_str)
                 if not p.is_absolute():
-                    # 相对路径时，相对于 CSV 所在目录解析
+                    # Resolve relative paths against the CSV directory.
                     p = csv_dir / p
                 label_paths.append(p)
     except Exception as e:
@@ -513,6 +513,48 @@ def generate_trigger_markdown_for_label(
     except Exception as e:
         print(f"[ERROR] Failed to write trigger markdown: {trigger_md_path}. Reason: {e}")
         return False, trigger_md_path
+
+
+def generate_invocation_pattern_for_label(
+    csv_file: str,
+    label_id: int,
+    output_dir: str,
+    *,
+    model: str,
+    api_key: str,
+    api_base: str,
+    prompt_file: str,
+    skip_if_exists: bool = True,
+) -> bool:
+    """Abstract the invocation snippets paired with one model cluster."""
+    trigger_path = Path(build_trigger_markdown_path(output_dir, csv_file, label_id))
+    invocation_path = trigger_path.with_name(
+        trigger_path.stem.removesuffix("-trigger") + "-invocation.md"
+    )
+    if skip_if_exists and invocation_path.is_file():
+        return True
+    if not trigger_path.is_file():
+        ok, _ = generate_trigger_markdown_for_label(
+            csv_file, label_id, output_dir, skip_if_exists=True
+        )
+        if not ok:
+            return False
+    try:
+        snippets = trigger_path.read_text(encoding="utf-8")
+        pattern = ask_gpt_langchain(
+            question=snippets,
+            model=model,
+            api_key=api_key,
+            api_base=api_base,
+            prompt_file=prompt_file,
+        )
+        if not pattern or not pattern.strip():
+            return False
+        invocation_path.write_text(pattern, encoding="utf-8")
+        return True
+    except Exception as exc:
+        print(f"[WARN] Failed to abstract invocation group {csv_file} label={label_id}: {exc}")
+        return False
 
 
 # ======================================================================
@@ -565,7 +607,7 @@ def generate_markdown_for_label(
 
     if skip_if_exists and os.path.isfile(md_path):
         print(f"[INFO] Skip existing markdown: {md_path}")
-        # 这里仍然可以选择生成 trigger markdown（如果需要的话）
+        # Optionally generate trigger markdown for an existing pattern.
         if enable_trigger_markdown:
             generate_trigger_markdown_for_label(
                 csv_file=csv_file,
@@ -623,6 +665,7 @@ def generate_markdowns_for_csv_list(
     api_key: str,
     api_base: str,
     prompt_file: Optional[str] = None,
+    invocation_prompt_file: Optional[str] = None,
     sys_prompt: str = "You are an expert in deep learning and software engineering.",
     min_label: int = 0,
     max_label: Optional[int] = None,
@@ -647,6 +690,7 @@ def generate_markdowns_for_csv_list(
         api_key: API key for the LLM endpoint.
         api_base: Base URL for the LLM endpoint.
         prompt_file: Optional prompt/template file path (e.g., cluster_template_prompt.md).
+        invocation_prompt_file: Prompt for abstracting paired invocation snippets.
         sys_prompt: System prompt injected as the first message.
         min_label: Inclusive start label.
         max_label: Inclusive end label (global cap). If None, use each CSV max label.
@@ -682,7 +726,7 @@ def generate_markdowns_for_csv_list(
             md_path = build_markdown_path(output_dir, info.abs_path, label_id)
             if skip_if_exists and os.path.isfile(md_path):
                 skipped += 1
-                # 这里也可以同步生成 trigger markdown（如果开启）
+                # Optionally generate trigger markdown for an existing pattern.
                 if enable_trigger_markdown:
                     generate_trigger_markdown_for_label(
                         csv_file=info.abs_path,
@@ -691,6 +735,15 @@ def generate_markdowns_for_csv_list(
                         skip_if_exists=skip_trigger_if_exists,
                         overwrite=overwrite,
                     )
+                    if invocation_prompt_file is not None:
+                        invocation_ok = generate_invocation_pattern_for_label(
+                            info.abs_path, label_id, output_dir,
+                            model=model, api_key=api_key, api_base=api_base,
+                            prompt_file=invocation_prompt_file,
+                            skip_if_exists=skip_if_exists,
+                        )
+                        if not invocation_ok:
+                            print(f"[WARN] No invocation pattern for {info.filename} label={label_id}")
                 continue
 
             ok, _ = generate_markdown_for_label(
@@ -712,6 +765,15 @@ def generate_markdowns_for_csv_list(
                 generated += 1
             else:
                 failed += 1
+            if enable_trigger_markdown and invocation_prompt_file is not None:
+                invocation_ok = generate_invocation_pattern_for_label(
+                    info.abs_path, label_id, output_dir,
+                    model=model, api_key=api_key, api_base=api_base,
+                    prompt_file=invocation_prompt_file,
+                    skip_if_exists=skip_if_exists,
+                )
+                if not invocation_ok:
+                    print(f"[WARN] No invocation pattern for {info.filename} label={label_id}")
 
     return GenerationStats(
         processed_csv_files=processed_csv,

@@ -1,4 +1,6 @@
-Prompt: Given a previously generated PyTorch model file, inject a test-style function named `trigger_known_bugs(model=None)` to validate the model's runtime integrity and stress potential backend or framework-level inconsistencies.
+Prompt: Given a previously generated PyTorch model file and paired compiler-invocation patterns, inject a test-style function named `trigger_known_bugs(model=None)` to validate the model's runtime integrity and stress potential backend or framework-level inconsistencies.
+
+Each `This is block xxx` section may be an abstract invocation pattern or legacy issue-code snippets. Instantiate abstract alternatives with compatible concrete parameters; do not treat prose or placeholders as executable Python.
 
 [Context]
 - You will receive:

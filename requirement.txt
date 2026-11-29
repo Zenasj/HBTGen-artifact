@@ -4,6 +4,7 @@ pandas
 scikit-learn
 matplotlib
 umap-learn
+hdbscan
 
 transformers==4.51.3
 tokenizers

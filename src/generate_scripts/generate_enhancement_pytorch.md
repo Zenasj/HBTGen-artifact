@@ -46,7 +46,7 @@ You will receive:
    - Add helpful `assert` or minimal `try/except` to catch and surface non-obvious behavior
    - Replace empty or invalid code bodies only if required for functional correctness
 
-5. **ONNX Path禁用（强制）**
+5. **ONNX Path Disabled (Mandatory)**
    - ONNX / ONNXScript related export or compile paths are strictly disabled, due to incompatibilities in newer PyTorch versions.
    - Do NOT introduce, retain, or depend on any ONNX-related logic, directly or indirectly, including but not limited to:
      - `torch.onnx.*`

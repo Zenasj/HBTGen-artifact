@@ -473,7 +473,7 @@ def find_optimal_kmeans_k(
 
 def run_density_clustering_pipeline(
     vector_dict: Dict[str, np.ndarray],
-    method: str = "dbscan",
+    method: str = "hdbscan",
     reduction: str = "umap",
     n_components: int = 2,
     dbscan_eps: float = 0.5,
@@ -641,7 +641,7 @@ def classify_and_copy_python_files_by_text(
 def run_clustering_for_vector_directories(
     directory_list: Iterable[Union[str, Path]],
     vector_file_pattern: str = "*-vectors.pth",
-    method: str = "dbscan",
+    method: str = "hdbscan",
     reduction: str = "umap",
     n_components: int = 3,
     dbscan_eps: float = 0.5,

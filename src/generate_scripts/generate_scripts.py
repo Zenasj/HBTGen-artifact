@@ -247,8 +247,8 @@ def _generate_md_from_labels(
     the corresponding Markdown files into a single string.
 
     Assumes Markdown files are named "{species}-{i}.md" in `cluster_md_dir`.
-    If a companion trigger file "{species}-{i}-trigger.md" exists, its content
-    is appended after the main cluster description.
+    If a companion invocation pattern exists, append it after the model pattern.
+    Older cluster directories may still use raw "-trigger.md" snippets.
     """
     if species not in versions:
         raise KeyError(f"Species key not found in versions: {species}")
@@ -265,8 +265,11 @@ def _generate_md_from_labels(
         md_path = os.path.join(cluster_md_dir, base)
         md_file_paths.append(md_path)
 
+        invocation_path = os.path.join(cluster_md_dir, f"{species}-{idx}-invocation.md")
         trigger_path = os.path.join(cluster_md_dir, f"{species}-{idx}-trigger.md")
-        if os.path.exists(trigger_path):
+        if os.path.exists(invocation_path):
+            md_file_paths.append(invocation_path)
+        elif os.path.exists(trigger_path):
             md_file_paths.append(trigger_path)
 
     merged_md = merge_markdown_files(md_file_paths)
@@ -285,17 +288,25 @@ def _generate_code_block_from_labels(
     corresponding Python files (according to the given CSV mapping) and assemble
     a multi-block code string in Markdown format.
 
-    If `trigger_md_dir` and `species` are provided and a file
-    "{species}-{label}-trigger.md" exists under `trigger_md_dir`, its content
-    is appended to the block as additional context.
+    Prefer the paired "-invocation.md" abstraction when present. Legacy
+    cluster directories fall back to issue code and "-trigger.md" snippets.
     """
 
     def clean_code(code: str) -> str:
         return re.sub(r"\n\s*\n+", "\n", code.strip())
 
-    non_nn_module_code_list: List[List[str]] = []
+    blocks_for_prompt: List[Tuple[str, bool]] = []
 
     for label_index in label_list:
+        if trigger_md_dir is not None and species is not None:
+            invocation_path = os.path.join(
+                trigger_md_dir, f"{species}-{label_index}-invocation.md"
+            )
+            if os.path.isfile(invocation_path):
+                with open(invocation_path, "r", encoding="utf-8") as invocation_file:
+                    blocks_for_prompt.append((invocation_file.read(), False))
+                continue
+
         block_snippets: List[str] = []
 
         with open(csv_path, newline="", encoding="utf-8") as csvfile:
@@ -331,14 +342,15 @@ def _generate_code_block_from_labels(
                 except OSError:
                     print(f"[WARN] Failed to read trigger markdown: {trigger_path}")
 
-        non_nn_module_code_list.append(block_snippets)
+        blocks_for_prompt.append(("".join(block_snippets), True))
 
     code_block = ""
-    for block_index, blocks in enumerate(non_nn_module_code_list):
+    for block_index, (content, is_code) in enumerate(blocks_for_prompt):
         code_block += f"This is block {block_index}:\n"
-        code_block += "```python\n"
-        code_block += "".join(blocks)
-        code_block += "```\n\n"
+        if is_code:
+            code_block += "```python\n" + content + "\n```\n\n"
+        else:
+            code_block += content + "\n\n"
 
     return clean_code(code_block)
 
@@ -592,6 +604,7 @@ def _enhance_single_file(
     api_base: str,
     temperature: float = 0.6,
     enable_gpu_selection: bool = True,
+    history: Optional[List] = None,
 ) -> Optional[str]:
     """
     Run a single bug-trigger file, feed its code + output to the LLM, and
@@ -624,6 +637,7 @@ def _enhance_single_file(
             api_base=api_base,
             prompt_file=prompt_file,
             temperature=temperature,
+            history=history,
         )
 
         if not answer:
@@ -947,10 +961,10 @@ def _handle_bug_trigger_output(
     file_dir = os.path.dirname(file_path)
     file_name = os.path.basename(file_path)
 
-    # species 取的是触发脚本父目录名，例如 Qwen-Qwen2.5-7B-Instruct-dbscan-cluster_results
+    # Use the triggering script's parent directory as the species name.
     species_name = os.path.basename(file_dir)
 
-    # 目标目录：如果有全局 normal/abnormal 根目录，则优先用它们
+    # Prefer the global normal/abnormal roots when configured.
     if classify_root_normal is not None and classify_root_abnormal is not None:
         normal_dir = os.path.join(classify_root_normal, species_name)
         abnormal_dir = os.path.join(classify_root_abnormal, species_name)
@@ -961,7 +975,7 @@ def _handle_bug_trigger_output(
     os.makedirs(normal_dir, exist_ok=True)
     os.makedirs(abnormal_dir, exist_ok=True)
 
-    # 是否已经处理过：只要 global normal/abnormal 里已经有这个文件就跳过
+    # Skip files already present in either normal/abnormal destination.
     handled_already = False
     for sub_dir in (normal_dir, abnormal_dir):
         target_path = os.path.join(sub_dir, file_name)
@@ -1428,6 +1442,7 @@ def run_evaluation_loop(
                 continue
 
             model_question = md_str
+            conversation: List = []
 
             model_answer = ask_gpt_langchain(
                 question=model_question,
@@ -1436,6 +1451,7 @@ def run_evaluation_loop(
                 api_base=llm_api_base,
                 prompt_file=model_prompt_file,
                 temperature=llm_temperature,
+                history=conversation,
             )
 
             if not model_answer:
@@ -1499,6 +1515,7 @@ def run_evaluation_loop(
                 api_base=llm_api_base,
                 prompt_file=trigger_bug_prompt_file,
                 temperature=llm_temperature,
+                history=conversation,
             )
 
             if not trigger_answer:
@@ -1550,6 +1567,7 @@ def run_evaluation_loop(
                     model=llm_model,
                     api_base=llm_api_base,
                     temperature=llm_temperature,
+                    history=conversation,
                 )
 
                 if new_path is None:

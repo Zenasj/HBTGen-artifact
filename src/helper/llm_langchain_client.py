@@ -24,14 +24,9 @@ import os
 from typing import List, Optional
 
 from langchain_openai import ChatOpenAI
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from tenacity import retry, wait_exponential, stop_after_attempt, retry_if_exception_type
 
-
-MODEL="QwQ-32B"
-API_KEY="EMPTY"
-API_BASE="http://114.212.170.115:11288/v1"
-TEMPERATURE=0.6
 
 # -----------------------------
 # File utilities
@@ -182,6 +177,7 @@ def ask_gpt_langchain(
     prompt_file: Optional[str] = None,
     # If provided, overrides the automatically constructed final instruction.
     final_instruction: Optional[str] = None,
+    history: Optional[List[BaseMessage]] = None,
     # Sampling / runtime configuration
     temperature: float = 0.6,
     max_tokens_per_chunk: int = 3000,
@@ -209,6 +205,9 @@ def ask_gpt_langchain(
             the final task instruction.
         final_instruction:
             Explicit final instruction message. If not None, it overrides any `prompt_file`.
+        history:
+            Mutable conversation for one test case. Successful calls append their
+            exact user messages and assistant reply for the next stage.
         temperature:
             Sampling temperature.
         max_tokens_per_chunk:
@@ -269,6 +268,8 @@ def ask_gpt_langchain(
         sys_prompt=sys_prompt,
         final_instruction=final_instruction,
     )
+    if history is not None:
+        messages = [messages[0], *history, *messages[1:]]
 
     llm = ChatOpenAI(
         model=model,
@@ -280,4 +281,8 @@ def ask_gpt_langchain(
     )
 
     response = llm.invoke(messages)
-    return getattr(response, "content", str(response))
+    content = getattr(response, "content", str(response))
+    if history is not None:
+        history.extend(messages[len(history) + 1:])
+        history.append(AIMessage(content=content))
+    return content
